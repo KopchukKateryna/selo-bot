@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -29,32 +30,82 @@ EXTRA_GROUPS = [g.strip() for g in os.getenv("EXTRA_GROUPS", "").split(",") if g
 TZ = ZoneInfo("Europe/Kyiv")
 
 
-async def _browser_client(show_browser: bool, site: str = SITE):
-    from curl_cffi.requests import AsyncSession
-    from dtek_client.browser_auth import get_cleared_cookies
+# cookies після браузерної перевірки зберігаємо у файл: скрипт стартує щохвилини окремим процесом,
+# і без цього браузер відкривався б щоразу. Живуть лише в межах одного запуску GitHub Actions.
+COOKIE_FILE = os.getenv("DTEK_COOKIE_FILE", "/tmp/selo-dtek-cookies.json")
+COOKIE_MAX_AGE = 20 * 60  # сек; старіші — заново через браузер
+RESERVED_COOKIES = {"expires", "path", "comment", "domain", "max-age", "secure",
+                    "httponly", "version", "samesite", "partitioned"}
+
+
+def _load_cookies():
+    try:
+        with open(COOKIE_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if time.time() - d["at"] < COOKIE_MAX_AGE:
+            return d["cookies"], d.get("csrf")
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _save_cookies(cookies, csrf):
+    try:
+        with open(COOKIE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"at": time.time(), "cookies": cookies, "csrf": csrf}, f)
+    except Exception as e:  # noqa: BLE001
+        print("Не вдалося зберегти cookies:", e, file=sys.stderr)
+
+
+def _drop_cookies():
+    try:
+        os.remove(COOKIE_FILE)
+    except OSError:
+        pass
+
+
+async def _browser_client(show_browser: bool, site: str = SITE, cached=None):
+    # dtek-blackout-client 0.2+ працює лише з aiohttp-сесією (curl_cffi більше не підходить)
+    import aiohttp
+    from dtek_client.browser_auth import DEFAULT_BROWSER_USER_AGENT, get_cleared_cookies
 
     base_url = f"https://www.dtek-{site}.com.ua"
     schedule_url = f"{base_url}/ua/shutdowns"
-    cookies, csrf = await get_cleared_cookies(schedule_url, show_browser=show_browser)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "Accept-Language": "uk,en;q=0.9",
-        "Origin": base_url,
-        "Referer": schedule_url,
-        "X-Requested-With": "XMLHttpRequest",
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    }
-    if csrf:
-        headers["X-CSRF-Token"] = csrf
-    session = AsyncSession(timeout=15.0, headers=headers, cookies=cookies, impersonate="chrome120")
-    return DtekClient(site, ajax_url=f"{base_url}/ua/ajax", session=session)
+    if cached:
+        cookies, csrf = cached
+    else:
+        cookies, csrf = await get_cleared_cookies(schedule_url, show_browser=show_browser)
+        _save_cookies(cookies, csrf)
+    # браузер іноді повертає cookie з назвою на кшталт «Domain» — aiohttp такі не приймає
+    skipped = [k for k in cookies if k.lower() in RESERVED_COOKIES]
+    if skipped:
+        print(f"[browser] пропущено cookie зі службовими назвами: {skipped}", file=sys.stderr)
+    cookies = {k: v for k, v in cookies.items() if k.lower() not in RESERVED_COOKIES}
+    session = aiohttp.ClientSession(
+        cookies=cookies,
+        headers={"Accept-Language": "uk,en;q=0.9", "Origin": base_url},
+        timeout=aiohttp.ClientTimeout(total=15.0),
+    )
+    # той самий User-Agent, що й у браузера, — інакше захист ДТЕК не прийме його cookies
+    return DtekClient(
+        site,
+        ajax_url=f"{base_url}/ua/ajax",
+        session=session,
+        user_agent=DEFAULT_BROWSER_USER_AGENT,
+        csrf_token=csrf or None,
+    )
 
 
 async def _fetch_with(client, city=CITY, street=STREET, house=HOUSE):
     """Один запит getHomeNum: графік на сьогодні/завтра + поточне відключення будинку."""
-    async with client as c:
-        resp = await c.get_home_num(city, street)
+    try:
+        async with client as c:
+            resp = await c.get_home_num(city, street)
+    finally:
+        # підставлену (браузерну) сесію бібліотека сама не закриває
+        sess = getattr(client, "_session", None)
+        if sess is not None and not getattr(sess, "closed", True):
+            await sess.close()
     entry = resp.houses.get(house)
     today = tomorrow = None
     extra = {}
@@ -81,6 +132,13 @@ async def fetch_raw(site=SITE, city=CITY, street=STREET, house=HOUSE):
         return await _fetch_with(DtekClient(site), city, street, house)
     except Exception as e:  # noqa: BLE001
         errors.append(f"plain: {type(e).__name__}")
+    cached = _load_cookies()
+    if cached:
+        try:
+            return await _fetch_with(await _browser_client(False, site, cached), city, street, house)
+        except Exception as e:  # noqa: BLE001
+            _drop_cookies()  # cookies застаріли — далі повна спроба з браузером
+            errors.append(f"cached: {type(e).__name__}")
     for show in (False, True):
         try:
             return await _fetch_with(await _browser_client(show, site), city, street, house)
