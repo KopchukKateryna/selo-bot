@@ -77,7 +77,7 @@ jobs:
           EXTRA_GROUPS: "5.1,5.2,1.1"
 
       - name: Start the next run
-        if: always() && github.event_name != 'schedule'
+        if: always()
         run: gh workflow run scrape.yml --ref master -R "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
