@@ -631,6 +631,13 @@ function drawStats(){
     var p = r[0].split("-"), dw = DOW[new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])).getUTCDay()], hh = Math.round(r[1] / 6) / 10;
     return '<div class="wk"><span>' + dw + '</span><div class="bar"><i style="width:' + Math.min(100, r[1] / 1440 * 100) + '%"></i></div><b>' + String(hh).replace(".", ",") + ' год</b></div>'; }).join("");
 }
+/* оголошення ДТЕК: до тексту може потрапити довідка сторінки («…аварійні або планові відключення…») — її не враховуємо */
+function noticeOn(n){
+  if (!n || !n.active) return false;
+  if (!n.text) return true;
+  var t = n.text.toLowerCase().split(/перевірка поточних відключень|бажаєте дізнатис/)[0];
+  return t.indexOf("авар") >= 0 || /(введен|запроваджен|застосован|діють)\S*\s+(\S+\s+)?екстрен/.test(t);
+}
 function drawTop(){
   if (!ST) return;
   $("grp").textContent = GRP;
@@ -639,7 +646,7 @@ function drawTop(){
   var al = [];
   if (OFFLINE){ var ck = kyiv(new Date(CACHEAT)), cp = ck.date.split("-");
     al.push("📵 Немає інтернету. Показую графік, збережений " + (ck.date === TODAY ? "сьогодні" : cp[2] + "." + cp[1]) + " о " + hm(ck.min) + ". Він міг змінитися."); }
-  if (ST.notice && ST.notice.active) al.push("⚠️ ДТЕК повідомляє про " + (ST.notice.noSchedule ? "екстрені відключення — графіки зараз не діють." : "екстрені або аварійні відключення. Графік може не діяти."));
+  if (noticeOn(ST.notice)) al.push("⚠️ ДТЕК повідомляє про " + (ST.notice.noSchedule ? "екстрені відключення — графіки зараз не діють." : "екстрені або аварійні відключення. Графік може не діяти."));
   if (ST.outage && ST.outage.kind === "emergency") al.push("⚠️ ДТЕК: аварійне відключення в частині села" + (ST.outage.end ? ", орієнтовно до " + new Date(ST.outage.end).toLocaleTimeString("uk-UA", {timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit"}) : "") + ".");
   if (!OFFLINE && ago != null && ago > 45) al.push("⏳ Дані з ДТЕК давно не оновлювались — графік може бути застарілим.");
   $("alert").innerHTML = al.join("<br>"); $("alert").hidden = !al.length;
