@@ -218,6 +218,18 @@ def to_outage(entry):
 
 NOTICE_START = "шановні клієнти"
 NOTICE_END = ("дякуємо",)
+# далі йде довідка сторінки, а не оголошення («…аварійні або планові відключення…»)
+NOTICE_HELP = ("перевірка поточних", "бажаєте дізнатис", "про графіки", "відсутнє світло", "поширені запитання")
+
+
+def page_ready(text):
+    """Справжня сторінка ДТЕК, а не перевірка захисту.
+
+    Під час екстрених відключень ДТЕК прибирає графік і пошук адреси — сторінка стає короткою,
+    тому крім довжини впізнаємо її за власними заголовками.
+    """
+    low = str(text or "").lower()
+    return "графік" in low and (len(low) > 2000 or "відсутнє світло" in low or NOTICE_START in low)
 
 
 def parse_notice(page_text):
@@ -228,12 +240,18 @@ def parse_notice(page_text):
     """
     lines = [" ".join(l.split()) for l in str(page_text or "").splitlines()]
     lines = [l for l in lines if l]
-    start = next((i for i, l in enumerate(lines) if l.lower().startswith(NOTICE_START)), None)
-    if start is None:
+    # оголошень може бути кілька (напр. «технічні роботи» й «екстрені») — беремо найважливіше
+    starts = [i for i, l in enumerate(lines) if l.lower().startswith(NOTICE_START)]
+    found = [_parse_block(lines, i) for i in starts]
+    if not found:
         return {"active": False, "noSchedule": False, "text": ""}
+    return max(found, key=lambda n: (n["noSchedule"], n["active"]))
+
+
+def _parse_block(lines, start):
     body = []
     for l in lines[start + 1:start + 20]:
-        if l.lower().startswith(NOTICE_END) or l.lower().startswith(NOTICE_START):
+        if l.lower().startswith(NOTICE_END + NOTICE_HELP + (NOTICE_START,)):
             break
         body.append(l)
     text = " ".join(body)[:600]
@@ -278,11 +296,16 @@ async def fetch_notice(site=SITE):
             for _ in range(20):  # захист сайту спершу показує перевірку — чекаємо справжню сторінку
                 await page.wait_for_timeout(1500)
                 text = await page.evaluate("document.body ? document.body.innerText : ''")
-                if "графік" in text.lower() and len(text) > 2000:
+                if page_ready(text):
                     break
             else:
+                print(f"[{site}] сторінка не схожа на справжню: {len(text)} символів,", repr(text[:150]))
                 return None
             await page.wait_for_timeout(2500)  # оголошення з'являється вікном трохи пізніше
+            for _ in range(6):  # …інколи аж за кілька секунд — чекаємо ще до 9 с, поки його стане видно
+                if NOTICE_START in (await page.evaluate("document.body.innerText")).lower():
+                    break
+                await page.wait_for_timeout(1500)
             # вікно «Шановні клієнти!» може бути приховане (показується пізніше) — знаходимо його в коді
             # сторінки, тимчасово робимо видимим і беремо текст із розбивкою на рядки
             box = await page.evaluate(NOTICE_JS)
