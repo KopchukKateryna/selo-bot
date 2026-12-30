@@ -149,6 +149,8 @@ async function ingest(req, env) {
     const {at, ...old} = prev.alt || {};
     if (JSON.stringify(old) !== JSON.stringify(b) || !at || now - new Date(at) > 3600e3) next.alt = {...b, at: now.toISOString()};
   }
+  // коли скрапер справді перевірив Київщину Інфо (між запитами до неї він тримає копію до 5 хв)
+  if (body.backup) await markChecked(env, Date.parse(body.backup.at) <= now ? new Date(body.backup.at).toISOString() : now.toISOString(), "ki");
   next.none = !!(body.ok && body.none);
   if (next.none) {
     // ДТЕК відповів, але графіка на сьогодні немає; отриманий раніше графік не чіпаємо
@@ -213,9 +215,9 @@ async function ingest(req, env) {
   }
   return json({ok: true, written: false});
 }
-async function lastTry(env, s) {
-  try { const db = await sdb(env); const r = db && await db.prepare("SELECT v FROM meta WHERE k = 'tried'").first(); if (r && r.v) return r.v; } catch (e) {}
-  return s.errAt || null;
+async function metaAt(env, k) {
+  try { const db = await sdb(env); const r = db && await db.prepare("SELECT v FROM meta WHERE k = ?").bind(k).first(); if (r && r.v) return r.v; } catch (e) {}
+  return null;
 }
 // офіційного графіка на сьогодні немає: Київщина Інфо -> чекаємо. null — графік ДТЕК є
 function altView(s, group, days, today, checkAt, nowMs = Date.now()) {
@@ -238,9 +240,11 @@ async function apiState(env, g) {
   for (const [k, v] of Object.entries(src.days || {})) if (k >= today) days[k] = v;
   const dk = await darkCount(env);
   const chk = await lastCheck(env, s);
-  const alt = altView(s, group, days, today, s.err && !days[today] ? await lastTry(env, s) : chk);
+  const tried = [chk, await metaAt(env, "tried")].filter(Boolean).sort().pop() || null; // остання перевірка ДТЕК, навіть якщо він не пустив
+  const alt = altView(s, group, days, today, tried);
+  if (alt) alt.kiAt = await metaAt(env, "ki");
   return {ok: true, group, days, alt, notice: s.notice || null, outage: s.outage || null,
-    hist: src.hist || {}, checked_at: chk, updated_at: s.updated_at || null, changed_at: (s.chg || {})[group] || null, err: s.err || null, dark: dk.n, back: dk.b};
+    hist: src.hist || {}, checked_at: chk, tried_at: tried, updated_at: s.updated_at || null, changed_at: (s.chg || {})[group] || null, err: s.err || null, dark: dk.n, back: dk.b};
 }
 // «У мене світла немає» / «світло з'явилось»: один запис на браузер (анонімний номер).
 // st = 1 — світла немає (діє 2 години), st = 0 — світло з'явилось (рахуємо за останню годину)
