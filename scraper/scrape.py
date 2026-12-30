@@ -428,7 +428,8 @@ def get_backup(group):
 
 async def main() -> None:
     try:
-        today_slots, tomorrow_slots, entry, extra = await fetch_raw()
+        # весь запуск обривається на 100-й секунді: коли ДТЕК блокує, лишаємо час на запасне джерело й відправку
+        today_slots, tomorrow_slots, entry, extra = await asyncio.wait_for(fetch_raw(), timeout=80)
         today = datetime.now(TZ).date()
         # сайт відповів, але графіка на сьогодні немає — це не помилка (див. "none" нижче)
         days = {today.isoformat(): to_intervals(today_slots)} if today_slots else {}
