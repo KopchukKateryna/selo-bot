@@ -6,6 +6,7 @@
 Логіка звернення до ДТЕК — та сама, що в перевіреному скрапері «Сяйва наших вікон».
 """
 import asyncio
+import html as html_lib
 import json
 import os
 import re
@@ -317,6 +318,59 @@ async def fetch_notice(site=SITE):
             await browser.close()
 
 
+# ---------- запасне джерело оголошень: офіційний Telegram-канал ДТЕК (веб-версія, без входу) ----------
+TG_URL = "https://t.me/s/dtek_ua"
+TG_MAX_AGE_H = 24  # старішим новинам не віримо: про скасування канал пише не завжди
+TG_REGION = ("київщин", "київська област", "київській област", "київської област", "київську област")
+TG_OURS = "бучанськ"
+TG_OTHERS = ("білоцерківськ", "бориспільськ", "броварськ", "вишгородськ", "обухівськ", "фастівськ")
+TG_CANCEL = re.compile(r"екстрен\w+ відключен\w+[^.!?]{0,40}скасован|скасован\w*[^.!?]{0,40}екстрен|поверта\w+ до (стабілізаційн\w+ )?графік")
+TG_ON = re.compile(r"екстрен\w+ відключен")
+
+
+def _tg_kind(text):
+    """Один допис -> 'on' (екстрені діють у нас), 'off' (скасовано) або None (не про нас)."""
+    low = " ".join(text.lower().split())
+    if not any(x in low for x in TG_REGION):
+        return None
+    # новина лише про інші райони області нас не стосується
+    if TG_OURS not in low and "всій області" not in low and any(x in low for x in TG_OTHERS):
+        return None
+    if TG_CANCEL.search(low.rsplit("upd", 1)[-1]):  # канал дописує «UPD: … скасовано» у той самий допис
+        return "off"
+    return "on" if TG_ON.search(low) else None
+
+
+def parse_channel(page, now=None):
+    """HTML веб-версії каналу -> оголошення. Діє найновіша новина про нашу область за останню добу."""
+    now = now or datetime.now(TZ)
+    posts = []
+    for block in page.split("tgme_widget_message_wrap")[1:]:
+        t = re.search(r'<time[^>]*datetime="([^"]+)"', block)
+        m = re.search(r'<div class="tgme_widget_message_text[^>]*>(.*?)</div>', block, re.S)
+        if t and m:
+            txt = html_lib.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", m.group(1))))
+            posts.append((datetime.fromisoformat(t.group(1)), txt))
+    if not posts:
+        return None  # канал не прочитано — лишаємо попередній стан
+    posts.sort(key=lambda x: x[0], reverse=True)
+    for at, txt in posts:
+        if now - at > timedelta(hours=TG_MAX_AGE_H):
+            break
+        kind = _tg_kind(txt)
+        if kind:
+            on = kind == "on"
+            return {"active": on, "noSchedule": on, "text": "Діють екстрені відключення. " + " ".join(txt.split())[:300] if on else "",
+                    "src": "telegram", "at": at.isoformat()}
+    return {"active": False, "noSchedule": False, "text": "", "src": "telegram"}
+
+
+def fetch_channel():
+    req = urllib.request.Request(TG_URL, headers={"User-Agent": "selo-scraper/1.0", "Accept-Language": "uk"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return parse_channel(r.read().decode("utf-8", "replace"))
+
+
 def auth_token() -> str:
     """Ключ (якщо заданий) або «посвідчення» GitHub Actions для аудиторії selo-bot."""
     if INGEST_TOKEN:
@@ -387,12 +441,20 @@ async def main() -> None:
 
 
 async def main_notice() -> None:
-    """Лише оголошення ДТЕК («Шановні клієнти!») — окремим запуском, щоб графік не чекав браузера."""
+    """Лише оголошення ДТЕК — окремим запуском, щоб графік не чекав браузера.
+
+    Спершу сайт ДТЕК («Шановні клієнти!»), а якщо він не пускає — офіційний Telegram-канал.
+    """
+    notice = None
     try:
         notice = await asyncio.wait_for(fetch_notice(), timeout=90)
     except Exception as e:  # noqa: BLE001
-        print("Оголошення ДТЕК не прочитано:", type(e).__name__, e, file=sys.stderr)
-        return
+        print("Сайт ДТЕК: оголошення не прочитано:", type(e).__name__, e, file=sys.stderr)
+    if notice is None:
+        try:
+            notice = await asyncio.to_thread(fetch_channel)
+        except Exception as e:  # noqa: BLE001
+            print("Telegram ДТЕК не прочитано:", type(e).__name__, e, file=sys.stderr)
     print("Оголошення ДТЕК:", json.dumps(notice, ensure_ascii=False)[:300])
     if notice is not None:
         post({"notice_only": True, "notice": notice})
