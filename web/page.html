@@ -389,7 +389,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
   <section class="now" id="now" style="--c:var(--muted)">
     <div class="st">
       <div class="ic" id="nowic"></div>
-      <div><div class="t1">За графіком зараз</div><div class="t2" id="nowt">…</div></div>
+      <div><div class="t1" id="nowl">За графіком зараз</div><div class="t2" id="nowt">…</div></div>
     </div>
     <div class="next" id="nownext">&nbsp;</div>
   </section>
@@ -605,8 +605,10 @@ function drawNow(){
   var iv = intervals(TODAY);
   CUR = null;
   if (!ST){ return; }
-  if (!iv){ $("now").style.setProperty("--c", "var(--muted)"); $("nowic").innerHTML = IC_ON; $("nowt").textContent = "Графіка немає";
-    $("nownext").innerHTML = '<small>ДТЕК поки не оприлюднив графік на сьогодні</small>'; return; }
+  $("nowl").textContent = iv ? "За графіком зараз" : "Зараз";
+  if (!iv){ $("now").style.setProperty("--c", "var(--muted)"); $("nowic").innerHTML = IC_ON; var em = ST.notice && ST.notice.noSchedule;
+    $("nowt").textContent = em ? "Графіки не діють" : "Графіка немає";
+    $("nownext").innerHTML = em ? '<small>через екстрені відключення світло може зникати й з’являтися будь-коли</small>' : '<small>ДТЕК поки не оприлюднив графік на сьогодні</small>'; return; }
   var n = nextChange(); if (!n){ return; }
   CUR = n.state;
   var off = n.state !== "on", txt = off ? (n.state === "maybe" ? "Можливе відключення" : "Світла немає") : "Світло є";
@@ -633,6 +635,7 @@ function drawStats(){
 /* оголошення ДТЕК: до тексту може потрапити довідка сторінки («…аварійні або планові відключення…») — її не враховуємо */
 function noticeOn(n){
   if (!n || !n.active) return false;
+  if (n.noSchedule) return true;
   if (!n.text) return true;
   var t = n.text.toLowerCase().split(/перевірка поточних відключень|бажаєте дізнатис/)[0];
   return t.indexOf("авар") >= 0 || /(введен|запроваджен|застосован|діють)\S*\s+(\S+\s+)?екстрен/.test(t);
@@ -641,13 +644,14 @@ function drawTop(){
   if (!ST) return;
   $("grp").textContent = GRP;
   var at = ST.checked_at ? new Date(ST.checked_at) : null, ago = at ? Math.round((Date.now() - at) / 60000) : null;
-  $("upd").textContent = OFFLINE ? "немає зв’язку" : ago == null ? "дані ще не надходили" : ago < 1 ? "оновлено щойно" : "оновлено " + (ago < 60 ? ago + " хв" : Math.floor(ago / 60) + " год") + " тому";
+  $("upd").textContent = OFFLINE ? "немає зв’язку" : ago == null ? "дані ще не надходили" : ago > 45 ? "чекаємо на ДТЕК" : ago < 1 ? "оновлено щойно" : "оновлено " + (ago < 60 ? ago + " хв" : Math.floor(ago / 60) + " год") + " тому";
   var al = [];
   if (OFFLINE){ var ck = kyiv(new Date(CACHEAT)), cp = ck.date.split("-");
     al.push("📵 Немає інтернету. Показую графік, збережений " + (ck.date === TODAY ? "сьогодні" : cp[2] + "." + cp[1]) + " о " + hm(ck.min) + ". Він міг змінитися."); }
-  if (noticeOn(ST.notice)) al.push("⚠️ ДТЕК повідомляє про " + (ST.notice.noSchedule ? "екстрені відключення — графіки зараз не діють." : "екстрені або аварійні відключення. Графік може не діяти."));
+  if (noticeOn(ST.notice)) al.push(ST.notice.noSchedule ? "⚠️ Екстрені відключення — графіки ДТЕК зараз не діють." + (intervals(TODAY) ? "" : " Новий графік з’явиться тут сам.") : "⚠️ ДТЕК повідомляє про екстрені або аварійні відключення. Графік може не діяти.");
   if (ST.outage && ST.outage.kind === "emergency") al.push("⚠️ ДТЕК: аварійне відключення в частині села" + (ST.outage.end ? ", орієнтовно до " + new Date(ST.outage.end).toLocaleTimeString("uk-UA", {timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit"}) : "") + ".");
-  if (!OFFLINE && ago != null && ago > 45) al.push("⏳ Дані з ДТЕК давно не оновлювались — графік може бути застарілим.");
+  if (!OFFLINE && ago != null && ago > 45 && (intervals(TODAY) || !(ST.notice && ST.notice.active && ST.notice.noSchedule))) { var lk = kyiv(at);
+    al.push("ℹ️ ДТЕК тимчасово не віддає графіки. " + (intervals(TODAY) ? "Показую останній, отриманий " + (lk.date === TODAY ? "" : "учора ") + "о " + hm(lk.min) + " — він міг змінитися." : "Новий графік з’явиться тут сам.")); }
   $("alert").innerHTML = al.join("<br>"); $("alert").hidden = !al.length;
 }
 var TPEND = false;
