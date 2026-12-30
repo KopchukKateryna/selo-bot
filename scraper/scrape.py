@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 from dtek_client import DtekClient
 from dtek_client.exceptions import DtekClientError
 
+from backup import fetch_backup
+
 SITE = os.getenv("DTEK_SITE", "krem")
 CITY = os.environ["CITY"]
 STREET = os.environ["STREET"]
@@ -405,14 +407,32 @@ def post(payload: dict) -> None:
         raise RuntimeError("жодна адреса Worker-а не прийняла дані")
 
 
+BACKUP_FILE = os.getenv("BACKUP_FILE", "/tmp/selo-backup.json")
+BACKUP_EVERY = 5 * 60  # сек: сайт сам оновлюється раз на 5 хв, частіше не турбуємо
+
+
+def get_backup(group):
+    """Запасний графік для черг села; між запитами — щонайменше 5 хв (скрипт стартує щохвилини)."""
+    try:
+        with open(BACKUP_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if time.time() - d["at"] < BACKUP_EVERY:
+            return d["v"] if (d["v"] or {}).get("day") == datetime.now(TZ).date().isoformat() else None
+    except Exception:  # noqa: BLE001
+        pass
+    v = fetch_backup([group] + [g for g in EXTRA_GROUPS if g != group])
+    with open(BACKUP_FILE, "w", encoding="utf-8") as f:
+        json.dump({"at": time.time(), "v": v}, f)
+    return v
+
+
 async def main() -> None:
     try:
         today_slots, tomorrow_slots, entry, extra = await fetch_raw()
-        if not today_slots:
-            raise DtekClientError("Графік для цієї адреси не знайдено (перевірте CITY/STREET/HOUSE)")
         today = datetime.now(TZ).date()
-        days = {today.isoformat(): to_intervals(today_slots)}
-        if tomorrow_slots:
+        # сайт відповів, але графіка на сьогодні немає — це не помилка (див. "none" нижче)
+        days = {today.isoformat(): to_intervals(today_slots)} if today_slots else {}
+        if tomorrow_slots and days:
             days[(today + timedelta(days=1)).isoformat()] = to_intervals(tomorrow_slots)
         outage = None
         try:
@@ -421,6 +441,8 @@ async def main() -> None:
             print("Не вдалося розібрати поточне відключення:", type(e).__name__, e, file=sys.stderr)
         group = getattr(entry, "primary_group", None) or ""
         payload = {"ok": True, "days": days, "outage": outage, "group": str(group)}
+        if not days:
+            payload["none"] = True
         groups = {}
         for g, (t_slots, tm_slots) in extra.items():
             try:
@@ -430,13 +452,19 @@ async def main() -> None:
                 groups[g] = gd
             except Exception as e:  # noqa: BLE001
                 print(f"Черга {g}: не вдалося розібрати графік:", type(e).__name__, e, file=sys.stderr)
-        if EXTRA_GROUPS:
+        if EXTRA_GROUPS and days:
             payload["groups"] = groups
         print("Графік отримано, днів:", len(days), "| черга:", group, "| інші черги:", ", ".join(sorted(groups)) or "немає",
               "| відключення:", json.dumps(outage, ensure_ascii=False))
     except Exception as e:  # noqa: BLE001
         payload = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
         print("Помилка:", payload["error"], file=sys.stderr)
+    if not payload.get("days"):
+        try:
+            payload["backup"] = await asyncio.to_thread(get_backup, os.getenv("GROUP", "6.2"))
+            print("Київщина Інфо:", json.dumps(payload["backup"], ensure_ascii=False))
+        except Exception as e:  # noqa: BLE001
+            print("Київщина Інфо не прочитано:", type(e).__name__, e, file=sys.stderr)
     post(payload)
 
 

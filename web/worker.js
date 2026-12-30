@@ -81,8 +81,8 @@ const DENY = "<!doctype html><html lang=\"uk\"><head><meta charset=\"utf-8\"><me
   "@media(prefers-color-scheme:dark){body{background:#0E1621;color:#F1F5FA}}h1{font-size:28px}p{font-size:20px;line-height:1.4;max-width:420px}</style></head>\n" +
   "<body><div><h1>Сяйво Наливайківки</h1><p>Відкрийте, будь ласка, посилання, яке вам надіслали сусіди чи староста.</p></div></body></html>";
 // час останньої вдалої перевірки ДТЕК пишемо в базу при кожному приході скрапера (KV пишеться рідше — лише при змінах або раз на 30 хв)
-async function markChecked(env, iso) {
-  try { const db = await sdb(env); if (db) await db.prepare("INSERT INTO meta (k, v) VALUES ('checked', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(iso).run(); } catch (e) { console.log("meta error", String(e)); }
+async function markChecked(env, iso, key = "checked") {
+  try { const db = await sdb(env); if (db) await db.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(key, iso).run(); } catch (e) { console.log("meta error", String(e)); }
 }
 async function lastCheck(env, s) {
   let t = s.checked_at || null;
@@ -140,7 +140,22 @@ async function ingest(req, env) {
     return json({ok: true, written: true, changed: true});
   }
   const next = {...prev};
-  if (body.ok && body.days && typeof body.days === "object") {
+  // запасний графік (kyivshchyna.info): лише сьогодні; показуємо його тільки коли графіка ДТЕК немає
+  if (body.backup && typeof body.backup === "object" && body.backup.day === today && body.backup.groups) {
+    const g = {};
+    for (const name of GROUPS) { const v = body.backup.groups[name];
+      if (Array.isArray(v) && v.length && v.every(x => Array.isArray(x) && x[0] >= 0 && x[1] <= 1440 && x[0] < x[1])) g[name] = v.map(x => [+x[0], +x[1], "off"]); }
+    const b = {day: today, updated: /^\d{2}:\d{2}$/.test(body.backup.updated || "") ? body.backup.updated : null, emergency: !!body.backup.emergency, g};
+    const {at, ...old} = prev.alt || {};
+    if (JSON.stringify(old) !== JSON.stringify(b) || !at || now - new Date(at) > 3600e3) next.alt = {...b, at: now.toISOString()};
+  }
+  next.none = !!(body.ok && body.none);
+  if (next.none) {
+    // ДТЕК відповів, але графіка на сьогодні немає; отриманий раніше графік не чіпаємо
+    next.outage = body.outage || null;
+    next.err = null;
+    next.checked_at = now.toISOString();
+  } else if (body.ok && body.days && typeof body.days === "object") {
     const norm = (src, old) => {
       const days = {};
       for (const [k, v] of Object.entries(src)) {
@@ -186,7 +201,8 @@ async function ingest(req, env) {
     next.errAt = now.toISOString();
   }
   if (body.ok && next.checked_at) await markChecked(env, next.checked_at);
-  const sig = o => JSON.stringify([o.days, o.outage, o.notice, o.group, o.hist, o.err, o.g || null]);
+  else if (!body.ok) await markChecked(env, now.toISOString(), "tried");
+  const sig = o => JSON.stringify([o.days, o.outage, o.notice, o.group, o.hist, o.err, o.g || null, o.alt || null, !!o.none]);
   const changed = sig(prev) !== sig(next);
   const stale = !prev.writtenAt || now - new Date(prev.writtenAt) > KEEP_MS;
   if (changed || (body.ok && stale)) {
@@ -197,6 +213,21 @@ async function ingest(req, env) {
   }
   return json({ok: true, written: false});
 }
+async function lastTry(env, s) {
+  try { const db = await sdb(env); const r = db && await db.prepare("SELECT v FROM meta WHERE k = 'tried'").first(); if (r && r.v) return r.v; } catch (e) {}
+  return s.errAt || null;
+}
+// офіційного графіка на сьогодні немає: Київщина Інфо -> чекаємо. null — графік ДТЕК є
+function altView(s, group, days, today, checkAt, nowMs = Date.now()) {
+  if (days[today]) return null;
+  const out = {day: today, group, checked: s.err ? "blocked" : "none", checkAt: checkAt || null}, b = s.alt;
+  out.em = !!(s.notice && s.notice.active && s.notice.noSchedule); // екстрені: зі слів ДТЕК (сайт або Telegram-канал)
+  if (b && b.day === today && nowMs - Date.parse(b.at) < 3 * 3600e3) {
+    if (b.emergency) return {...out, mode: "emergency", updated: b.updated};
+    if (b.g[group]) return {...out, mode: "backup", iv: b.g[group], updated: b.updated};
+  }
+  return {...out, mode: "wait"};
+}
 async function apiState(env, g) {
   const s = await readState(env);
   const today = kyivDate();
@@ -206,8 +237,10 @@ async function apiState(env, g) {
   const days = {};
   for (const [k, v] of Object.entries(src.days || {})) if (k >= today) days[k] = v;
   const dk = await darkCount(env);
-  return {ok: true, group, days, notice: s.notice || null, outage: s.outage || null,
-    hist: src.hist || {}, checked_at: await lastCheck(env, s), updated_at: s.updated_at || null, changed_at: (s.chg || {})[group] || null, err: s.err || null, dark: dk.n, back: dk.b};
+  const chk = await lastCheck(env, s);
+  const alt = altView(s, group, days, today, s.err && !days[today] ? await lastTry(env, s) : chk);
+  return {ok: true, group, days, alt, notice: s.notice || null, outage: s.outage || null,
+    hist: src.hist || {}, checked_at: chk, updated_at: s.updated_at || null, changed_at: (s.chg || {})[group] || null, err: s.err || null, dark: dk.n, back: dk.b};
 }
 // «У мене світла немає» / «світло з'явилось»: один запис на браузер (анонімний номер).
 // st = 1 — світла немає (діє 2 години), st = 0 — світло з'явилось (рахуємо за останню годину)

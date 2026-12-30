@@ -374,6 +374,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
 }
 @media (min-width:1100px) and (max-width:1599px){ .tool .lg{display:none} .tool .sm{display:inline;white-space:nowrap} }
 @media (min-width:1100px) and (max-height:760px){ .dark small{display:none} .dark .me{margin-bottom:6px;font-size:calc(16px*var(--fs))} .dark .btn{min-height:42px} }
+.ki{margin:12px 0 0; padding-top:10px; border-top:2px dashed var(--line); color:var(--muted); font-size:calc(15px*var(--fs)); line-height:1.4} .ki[hidden]{display:none} .ki a{color:var(--accent)}
 </style>
 </head>
 <body>
@@ -392,6 +393,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
       <div><div class="t1" id="nowl">За графіком зараз</div><div class="t2" id="nowt">…</div></div>
     </div>
     <div class="next" id="nownext">&nbsp;</div>
+    <p class="ki" id="ki" hidden></p>
   </section>
 
   <section class="card" id="sched">
@@ -601,6 +603,27 @@ function nextChange(){
   return {state: state, end: end, day: day};
 }
 function plN(n){ var a = n % 10, b = n % 100; return n + (a === 1 && b !== 11 ? " сусід повідомив" : a >= 2 && a <= 4 && (b < 12 || b > 14) ? " сусіди повідомили" : " сусідів повідомили"); }
+/* ---------- офіційного графіка на сьогодні немає: ДТЕК -> Київщина Інфо -> чекаємо ---------- */
+var KI = '<a href="https://kyivshchyna.info/hrafik-vidkliuchen-svitla-kyivska-oblast/" target="_blank" rel="noopener">Київщина Інфо</a>';
+function kiText(a, min){
+  /* неофіційне доповнення; "" — показувати нічого */
+  if (!a) return "";
+  var end = ", але це не є достовірною інформацією.", src = "За даними " + KI + ", ";
+  if (a.mode === "emergency") return a.em ? "" : src + "у Бучанському районі екстрені відключення" + end;
+  if (a.mode !== "backup") return "";
+  var cur = null, next = null;
+  a.iv.forEach(function(x){ if (x[0] <= min && min < x[1]) cur = x; else if (x[0] > min && !next) next = x; });
+  if (cur && cur[1] >= 1440) return src + "у вашій черзі світла не буде до\u00a024:00" + end;
+  if (cur) return src + "у вашій черзі світло має з’явитися орієнтовно о\u00a0" + hmA(cur[1]) + end;
+  return next ? src + "у вашій черзі світло має бути орієнтовно до\u00a0" + hmA(next[0]) + end : "";
+}
+function hmA(m){ var h = Math.floor(m / 60), n = m % 60; return (h < 10 ? "0" : "") + h + ":" + (n < 10 ? "0" : "") + n; }
+function escA(t){ return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function drawKi(){
+  var a = ST && ST.alt, k = !OFFLINE && a && a.day === TODAY && !intervals(TODAY) ? kiText(a, NOWM) : "";
+  if ($("ki").innerHTML !== k) $("ki").innerHTML = k;
+  $("ki").hidden = !k;
+}
 function drawNow(){
   var iv = intervals(TODAY);
   CUR = null;
@@ -649,13 +672,13 @@ function drawTop(){
   if (OFFLINE){ var ck = kyiv(new Date(CACHEAT)), cp = ck.date.split("-");
     al.push("📵 Немає інтернету. Показую графік, збережений " + (ck.date === TODAY ? "сьогодні" : cp[2] + "." + cp[1]) + " о " + hm(ck.min) + ". Він міг змінитися."); }
   if (noticeOn(ST.notice)) al.push(ST.notice.noSchedule ? "⚠️ Екстрені відключення — графіки ДТЕК зараз не діють." + (intervals(TODAY) ? "" : " Новий графік з’явиться тут сам.") : "⚠️ ДТЕК повідомляє про екстрені або аварійні відключення. Графік може не діяти.");
-  if (ST.outage && ST.outage.kind === "emergency") al.push("⚠️ ДТЕК: аварійне відключення в частині села" + (ST.outage.end ? ", орієнтовно до " + new Date(ST.outage.end).toLocaleTimeString("uk-UA", {timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit"}) : "") + ".");
+  if (ST.outage && ST.outage.kind === "emergency") al.push("⚠️ ДТЕК: аварійне відключення в частині села" + (ST.outage.end ? ", орієнтовно до\u00a0" + new Date(ST.outage.end).toLocaleTimeString("uk-UA", {timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit"}) : "") + ".");
   if (!OFFLINE && ago != null && ago > 45 && (intervals(TODAY) || !(ST.notice && ST.notice.active && ST.notice.noSchedule))) { var lk = kyiv(at);
     al.push("ℹ️ ДТЕК тимчасово не віддає графіки. " + (intervals(TODAY) ? "Показую останній, отриманий " + (lk.date === TODAY ? "" : "учора ") + "о " + hm(lk.min) + " — він міг змінитися." : "Новий графік з’явиться тут сам.")); }
   $("alert").innerHTML = al.join("<br>"); $("alert").hidden = !al.length;
 }
 var TPEND = false;
-function tick(){ if (TOUR){ TPEND = true; return; } var k = kyiv(); NOWM = k.min; TODAY = k.date; TOMORROW = addDay(TODAY, 1); drawNow(); drawTop(); drawChg(); drawDial(); drawStats(); }
+function tick(){ if (TOUR){ TPEND = true; return; } var k = kyiv(); NOWM = k.min; TODAY = k.date; TOMORROW = addDay(TODAY, 1); drawNow(); drawKi(); drawTop(); drawChg(); drawDial(); drawStats(); }
 /* ---------- «ДТЕК змінив графік» ----------
    Телефон пам'ятає графік, який людина вже бачила (selo:seen:<черга>). Якщо ДТЕК його змінив
    або з'явився графік на завтра — банер угорі й позначка «нове» біля змінених годин, доки не натиснуть «Зрозуміло». */
@@ -1030,6 +1053,7 @@ tick(); load(); opened();
 <style>
 input[type=date],input[type=time],input[type=month],input[type=datetime-local]{-webkit-appearance:none;appearance:none;min-width:0;max-width:100%;box-sizing:border-box}
 input[type=date]::-webkit-date-and-time-value,input[type=time]::-webkit-date-and-time-value,input[type=month]::-webkit-date-and-time-value,input[type=datetime-local]::-webkit-date-and-time-value{text-align:left}
+.ki{margin:12px 0 0; padding-top:10px; border-top:2px dashed var(--line); color:var(--muted); font-size:calc(15px*var(--fs)); line-height:1.4} .ki[hidden]{display:none} .ki a{color:var(--accent)}
 </style>
 <script>
 /* Сяйво: під відкритим вікном сторінка не прокручується; свайп від краю екрана не виходить зі Сяйва */
