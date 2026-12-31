@@ -442,7 +442,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-decoration:non
     <button class="tool" id="tourbtn"><span class="ti">?</span><span><em class="lg">Як користуватися</em><em class="sm">Підказки</em><small>Покажу ще раз, крок за кроком</small></span></button>
     <button class="tool" id="bigbtn"><span class="ti">Аа</span><span><em class="lg">Розмір шрифту</em><em class="sm">Шрифт</em><small>Зробити текст більшим чи меншим</small></span></button>
   </section>
-  <p class="foot" id="foot">Графік — із сайту ДТЕК, перевіряється щохвилини. Сяйво показує графік, а не те, чи є світло саме у вас.<br>Погода — модель Open-Meteo. Під час екстрених відключень графік може не діяти.</p>
+  <p class="foot" id="foot">Графік — із сайту ДТЕК, перевіряється щохвилини. Коли сайт ДТЕК не передає графіки, показуємо резервний графік. Сяйво показує графік, а не те, чи є світло саме у вас.<br>Погода — модель Open-Meteo. Під час екстрених відключень графік може не діяти.</p>
 </div>
 
 <div id="overlay"></div>
@@ -491,7 +491,9 @@ function sunTimes(key){
 }
 
 /* ---------- графік ---------- */
-function intervals(key){ return ST && ST.days && ST.days[key] ? ST.days[key] : null; }
+/* ДТЕК недоступний або ще не дав графіка на сьогодні — показуємо резервний (outage-data-ua), завжди з позначкою */
+function reserve(){ var a = ST && ST.alt; return a && a.mode === "backup" && a.iv && a.day === TODAY && !a.em && !(ST.days && ST.days[TODAY]) ? a : null; }
+function intervals(key){ if (ST && ST.days && ST.days[key]) return ST.days[key]; var r = key === TODAY ? reserve() : null; return r ? r.iv : null; }
 function segs(iv){
   var s = [], t = 0;
   (iv || []).slice().sort(function(a, b){ return a[0] - b[0]; }).forEach(function(o){
@@ -604,31 +606,15 @@ function nextChange(){
   return {state: state, end: end, day: day};
 }
 function plN(n){ var a = n % 10, b = n % 100; return n + (a === 1 && b !== 11 ? " сусід повідомив" : a >= 2 && a <= 4 && (b < 12 || b > 14) ? " сусіди повідомили" : " сусідів повідомили"); }
-/* ---------- офіційного графіка на сьогодні немає: ДТЕК -> Київщина Інфо -> чекаємо ---------- */
-var KI = '<a href="https://kyivshchyna.info/hrafik-vidkliuchen-svitla-kyivska-oblast/" target="_blank" rel="noopener">Київщина Інфо</a>';
-function kiText(a, min){
-  /* неофіційне доповнення; "" — показувати нічого */
-  if (!a) return "";
-  var end = ", але це не є достовірною інформацією.", src = "За даними " + KI + ", ";
-  if (a.mode === "emergency") return a.em ? "" : src + "у Бучанському районі екстрені відключення" + end;
-  if (a.mode !== "backup") return "";
-  var cur = null, next = null;
-  a.iv.forEach(function(x){ if (x[0] <= min && min < x[1]) cur = x; else if (x[0] > min && !next) next = x; });
-  if (cur && cur[1] >= 1440) return src + "у вашій черзі світла не буде до\u00a024:00" + end;
-  if (cur) return src + "у вашій черзі світло має з’явитися орієнтовно о\u00a0" + hmA(cur[1]) + end;
-  return next ? src + "у вашій черзі світло має бути орієнтовно до\u00a0" + hmA(next[0]) + end : "";
-}
 /* «щойно» / «5 хв тому» / «о 17:06» / «учора о 20:02» */
 function agoTxt(iso, hhmm, sameDay){
   var m = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
   return m < 1 ? "щойно" : m < 60 ? m + " хв тому" : (sameDay ? "" : "учора ") + "о " + hhmm;
 }
-function hmA(m){ var h = Math.floor(m / 60), n = m % 60; return (h < 10 ? "0" : "") + h + ":" + (n < 10 ? "0" : "") + n; }
-function escA(t){ return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 function agoT(iso){ var q = kyiv(new Date(iso)); return agoTxt(iso, hm(q.min), q.date === TODAY); }
 function drawKi(){
-  var a = ST && ST.alt, k = !OFFLINE && a && a.day === TODAY && !intervals(TODAY) ? kiText(a, NOWM) : "";
-  if (k && a.kiAt) k += " Перевірено " + agoT(a.kiAt) + ".";
+  var a = reserve(), k = a ? "Резервний графік неофіційний і може відрізнятися від графіка ДТЕК." : "";
+  if (k && a.kiAt && !OFFLINE) k += " Перевірено " + agoT(a.kiAt) + ".";
   if ($("ki").innerHTML !== k) $("ki").innerHTML = k;
   $("ki").hidden = !k;
 }
@@ -636,7 +622,7 @@ function drawNow(){
   var iv = intervals(TODAY);
   CUR = null;
   if (!ST){ return; }
-  $("nowl").textContent = iv ? "За графіком зараз" : "Зараз";
+  $("nowl").textContent = reserve() ? "За резервним графіком" : iv ? "За графіком зараз" : "Зараз";
   if (!iv){ $("now").style.setProperty("--c", "var(--muted)"); $("nowic").innerHTML = IC_ON; var em = ST.notice && ST.notice.noSchedule;
     $("nowt").textContent = em ? "Графіки не діють" : "Графіка немає";
     $("nownext").innerHTML = em ? '<small>через екстрені відключення світло може зникати й з’являтися будь-коли</small>' : '<small>ДТЕК поки не оприлюднив графік на сьогодні</small>'; return; }
@@ -649,7 +635,7 @@ function drawNow(){
   if (n.end === null){ h = off ? "До кінця доби — без світла" + (n.unknown ? '<small>графік на завтра ще не оприлюднено</small>' : "") :
       (n.unknown ? 'Сьогодні відключень більше немає<small>графік на завтра ще не оприлюднено</small>' : "Відключень за графіком не заплановано"); }
   else { var left = (n.day ? 1440 : 0) + n.end - NOWM;
-    h = (off ? "Світло дадуть " : "Вимкнуть ") + (n.day ? "завтра " : "") + "о <b>" + hm(n.end) + "</b><small>через " + dur(left) + " · за графіком ДТЕК</small>"; }
+    h = (off ? "Світло дадуть " : "Вимкнуть ") + (n.day ? "завтра " : "") + "о <b>" + hm(n.end) + "</b><small>через " + dur(left) + (reserve() ? " · за резервним графіком</small>" : " · за графіком ДТЕК</small>"); }
   $("nownext").innerHTML = h;
 }
 var DOW = ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
@@ -681,7 +667,9 @@ function drawTop(){
     al.push("📵 Немає інтернету. Показую графік, збережений " + (ck.date === TODAY ? "сьогодні" : cp[2] + "." + cp[1]) + " о " + hm(ck.min) + ". Він міг змінитися."); }
   if (noticeOn(ST.notice)) al.push(ST.notice.noSchedule ? "⚠️ Екстрені відключення — графіки ДТЕК зараз не діють." + (intervals(TODAY) ? "" : " Новий графік з’явиться тут сам.") : "⚠️ ДТЕК повідомляє про екстрені або аварійні відключення. Графік може не діяти.");
   if (ST.outage && ST.outage.kind === "emergency") al.push("⚠️ ДТЕК: аварійне відключення в частині села" + (ST.outage.end ? ", орієнтовно до\u00a0" + new Date(ST.outage.end).toLocaleTimeString("uk-UA", {timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit"}) : "") + ".");
-  if (!OFFLINE && ago != null && ago > 45 && (intervals(TODAY) || !(ST.notice && ST.notice.active && ST.notice.noSchedule))) { var lk = kyiv(at);
+  var rs = OFFLINE ? null : reserve();
+  if (rs) al.push("ℹ️ " + (rs.checked === "blocked" ? "Сайт ДТЕК проводить технічні роботи." : "ДТЕК поки не оприлюднив графік на сьогодні.") + " Показуємо резервний графік" + (rs.updated ? ", оновлений о\u00a0" + rs.updated : "") + ".");
+  else if (!OFFLINE && ago != null && ago > 45 && (intervals(TODAY) || !(ST.notice && ST.notice.active && ST.notice.noSchedule))) { var lk = kyiv(at);
     al.push("ℹ️ ДТЕК тимчасово не віддає графіки. " + (intervals(TODAY) ? "Показую останній, отриманий " + (lk.date === TODAY ? "" : "учора ") + "о " + hm(lk.min) + " — він міг змінитися." : "Новий графік з’явиться тут сам.")); }
   $("alert").innerHTML = al.join("<br>"); $("alert").hidden = !al.length;
 }
@@ -1001,7 +989,7 @@ function shareCanvas(day){
   x.fillStyle = "#F2F4F7"; x.fillRect(0, 0, W, H); x.textBaseline = "middle"; x.textAlign = "center";
   x.fillStyle = "#101A26"; x.font = "800 66" + F; x.fillText("Світло в Наливайківці", W / 2, 88);
   x.font = "700 46" + F; x.fillText(shareTitle(day), W / 2, 168);
-  x.fillStyle = "#4F5E70"; x.font = "600 38" + F; x.fillText("Графік ДТЕК · черга " + GRP, W / 2, 230);
+  x.fillStyle = "#4F5E70"; x.font = "600 38" + F; x.fillText((!day && reserve() ? "Резервний графік · черга " : "Графік ДТЕК · черга ") + GRP, W / 2, 230);
   S.forEach(function(s, i){ var y = TOP + i * RH, hh = RH - 16, on = s[2] === "on", mb = s[2] === "maybe", col = on ? "#17805F" : mb ? "#9A6B00" : "#C2341F";
     rr(x, 50, y, W - 100, hh, 26, on ? "#DDF1E8" : mb ? "#F6EDD3" : "#F9DDD7"); rr(x, 50, y, 22, hh, 11, col);
     x.textAlign = "left"; x.fillStyle = "#101A26"; x.font = "800 54" + F; x.fillText(hm(s[0]) + " – " + hm(s[1]), 104, y + hh / 2 + 2);
